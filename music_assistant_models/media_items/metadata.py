@@ -434,6 +434,6 @@ class MediaCollectionMetadata(MediaItemMetadata):
     """
 
     total_items: int | None = None
-    duration: int | None = None
+    duration: float | None = None
     fully_played: bool | None = None
     in_progress: bool | None = None
