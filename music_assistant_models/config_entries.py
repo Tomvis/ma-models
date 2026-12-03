@@ -135,6 +135,8 @@ class ConfigEntry(DataClassDictMixin):
     # separators (e.g. "123456" for "###-###").
     # Submit codes as strings (leading zeros); leave default_value unset so a
     # required code blocks submission until the user entered it.
+    # For STRING entries, 'multiline' shows a text area for text of more than
+    # one line, such as a description in the user's own words.
     format: str | None = None
     # description [optional]: extended description of the setting.
     description: str | None = None
@@ -173,6 +175,9 @@ class ConfigEntry(DataClassDictMixin):
     requires_reload: bool = False
     # advanced: mark this setting as advanced (e.g. hide behind an advanced toggle in frontend)
     advanced: bool = False
+    # destructive: an ACTION that removes data the user cannot get back; a client asks
+    # for confirmation before running it
+    destructive: bool = False
     # translation_params / category_translation_params: optional positional arguments for the
     # {0}/{1} placeholders in this entry's label/description and category translation, provided
     # by the implementer.
