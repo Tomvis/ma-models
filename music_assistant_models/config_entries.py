@@ -15,6 +15,7 @@ from .access import ProviderAccess as ProviderAccess  # noqa: PLC0414
 from .constants import SECURE_STRING_SUBSTITUTE
 from .enums import ConfigEntryType, PlayerType, ProviderStatus, ProviderType
 from .errors import InvalidConfigValueError
+from .queue_ids import client_queue_id
 from .translations import TranslatableText, resolve_translation, translations_active
 
 LOGGER = logging.getLogger(__name__)
@@ -403,6 +404,24 @@ class ConfigEntry(DataClassDictMixin):
         self.value = value
         return self.value
 
+    def check_offered(self, value: ConfigValueType, current: ConfigValueType = None) -> None:
+        """
+        Raise when a value is not one of the selectable options of this entry.
+
+        Entries without options accept any value, and what the entry holds now stays valid
+        (also each item of a multi-value entry), even when it is no longer offered.
+
+        :param value: The parsed value.
+        :param current: The value the entry holds now.
+        """
+        if not self.options or value is None:
+            return
+        offered = [option.value for option in self.options if not option.disabled]
+        held = current if isinstance(current, list) else [current]
+        values = value if isinstance(value, list) else [value]
+        if any(item not in offered and item not in held for item in values):
+            raise self._invalid_value_error(f"{value} is not a valid value for {self.key}")
+
     def get_splitted_values(self) -> tuple[str, ...] | list[tuple[str, ...]]:
         """Return split values for SPLITTED_STRING type."""
         if self.type != ConfigEntryType.SPLITTED_STRING:
@@ -604,6 +623,9 @@ class Config(DataClassDictMixin):
             # parse entry to do type validation
             parsed_val = self.values[key].parse_value(new_val)
             if cur_val != parsed_val:
+                if new_val is not None:
+                    # only a new choice must be one the entry offers; what is stored stays
+                    self.values[key].check_offered(parsed_val, cur_val)
                 changed_keys.add(f"values/{key}")
 
         return changed_keys
@@ -743,6 +765,12 @@ class PlayerQueueConfig(Config):
     """PlayerQueue Configuration."""
 
     queue_id: str
+
+    def __post_serialize__(self, d: dict[str, Any]) -> dict[str, Any]:
+        """Name the queue by the id API clients know it by; keep the base behavior."""
+        d = super().__post_serialize__(d)
+        d["queue_id"] = client_queue_id(d["queue_id"])
+        return d
 
     def _translation_owner(self) -> str | None:
         # queue config entries are owned by the player_queues core controller's strings

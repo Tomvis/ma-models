@@ -38,6 +38,7 @@ class DSPFilterType(StrEnum):
     TRANSPOSE = "transpose"
     SAFETY_LIMITER = "safety_limiter"
     COMPRESSOR = "compressor"
+    LOUDNESS = "loudness"
 
 
 @dataclass
@@ -335,6 +336,21 @@ class CompressorFilter(DSPFilterBase):
             raise ValueError("Make-up gain must be in the range 0.0 to 36.0 dB")
 
 
+@dataclass
+class LoudnessFilter(DSPFilterBase):
+    """Model for loudness, which adds bass as the player's volume drops."""
+
+    type: Literal[DSPFilterType.LOUDNESS] = DSPFilterType.LOUDNESS
+    # Volume (1-100) at which loudness adds no bass, None until loudness is switched on and the
+    # server sets it from the player's volume
+    reference_volume: int | None = None
+
+    def validate(self) -> None:
+        """Validate the Loudness filter."""
+        if self.reference_volume is not None and not 1 <= self.reference_volume <= 100:
+            raise ValueError("Reference volume must be in the range 1 to 100")
+
+
 # Type alias for all possible DSP filters
 DSPFilter = (
     ParametricEQFilter
@@ -348,6 +364,7 @@ DSPFilter = (
     | TransposeFilter
     | SafetyLimiterFilter
     | CompressorFilter
+    | LoudnessFilter
 )
 
 
@@ -355,13 +372,16 @@ DSPFilter = (
 class DSPConfig(DataClassDictMixin):
     """Model for a complete DSP configuration."""
 
-    # Enable/disable the complete DSP configuration, including input/output stages
+    # Enable/disable the complete DSP configuration
     enabled: bool = False
-    # List of DSP filters that are applied in order
+    # List of DSP filters that are applied in order, with at most one loudness filter
     filters: list[DSPFilter] = field(default_factory=list)
-    # Input gain in dB, will be applied before any other DSP filters
+    # deprecated: replaced by a Gain filter at the start of the filters, no longer applied
+    # TODO: remove after the 2.13 release
     input_gain: float = 0.0
-    # Output gain in dB, will be applied after all other DSP filters
+    # deprecated: replaced by a Gain filter at the end of the filters, ahead of a last Safety
+    # Limiter, no longer applied
+    # TODO: remove after the 2.13 release
     output_gain: float = 0.0
     # ID of the selected preset; cleared when the user changes DSP settings manually.
     preset_id: str | None = None
@@ -374,6 +394,8 @@ class DSPConfig(DataClassDictMixin):
         # Validate output gain
         if not -60.0 <= self.output_gain <= 60.0:
             raise ValueError("Output gain must be in the range -60.0 to 60.0 dB")
+        if sum(isinstance(f, LoudnessFilter) for f in self.filters) > 1:
+            raise ValueError("Only one loudness filter is allowed")
         # Validate filters
         for f in self.filters:
             f.validate()
