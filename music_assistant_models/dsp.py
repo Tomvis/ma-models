@@ -17,11 +17,18 @@ class AudioChannel(StrEnum):
     ALL = "ALL"
     FL = "FL"
     FR = "FR"
+    FC = "FC"
+    LFE = "LFE"
+    BL = "BL"
+    BR = "BR"
+    SL = "SL"
+    SR = "SR"
+    UNKNOWN = "unknown"
 
     @classmethod
     def _missing_(cls, _: object) -> AudioChannel:
         """Set default enum member if an unknown value is provided."""
-        return cls.ALL
+        return cls.UNKNOWN
 
 
 class DSPFilterType(StrEnum):
@@ -38,6 +45,8 @@ class DSPFilterType(StrEnum):
     TRANSPOSE = "transpose"
     SAFETY_LIMITER = "safety_limiter"
     COMPRESSOR = "compressor"
+    LOUDNESS = "loudness"
+    SPEAKER_DISTANCE = "speaker_distance"
 
 
 @dataclass
@@ -82,7 +91,8 @@ class ParametricEQBand(DataClassDictMixin):
     type: ParametricEQBandType = ParametricEQBandType.PEAK
     # Enable/disable the band
     enabled: bool = True
-    # Channel to apply the band to
+    # Channel to apply the band to. On a 5.1 or 7.1 stream, a high pass or low pass band on
+    # ALL leaves the LFE alone.
     channel: AudioChannel = AudioChannel.ALL
 
 
@@ -104,6 +114,8 @@ class ParametricEQFilter(DSPFilterBase):
             raise ValueError("Preamp must be in the range -60.0 to 60.0 dB")
         if AudioChannel.ALL in self.per_channel_preamp:
             raise ValueError("AudioChannel.ALL is not allowed in per_channel_preamp")
+        if AudioChannel.UNKNOWN in self.per_channel_preamp:
+            raise ValueError("AudioChannel.UNKNOWN is not allowed in per_channel_preamp")
         for gain in self.per_channel_preamp.values():
             if not -60.0 <= gain <= 60.0:
                 raise ValueError("Preamp must be in the range -60.0 to 60.0 dB")
@@ -182,11 +194,20 @@ class ConvolutionFilter(DSPFilterBase):
     ir_id: str = ""
     # Output gain in dB applied after the convolution, can be negative or positive
     gain: float = 0.0
+    # Impulse response per speaker of a 5.1 or 7.1 stream. ir_id holds a stereo response and
+    # is not used on such a stream, so a speaker without an entry here is not convolved.
+    # A stereo file gives a left speaker its left channel, a right speaker its right
+    # channel and the centre and LFE the mix of both.
+    per_channel_irs: dict[AudioChannel, str] = field(default_factory=dict)
 
     def validate(self) -> None:
         """Validate the Convolution filter."""
         if not -60.0 <= self.gain <= 60.0:
             raise ValueError("Gain must be in the range -60.0 to 60.0 dB")
+        if AudioChannel.ALL in self.per_channel_irs:
+            raise ValueError("AudioChannel.ALL is not allowed in per_channel_irs")
+        if AudioChannel.UNKNOWN in self.per_channel_irs:
+            raise ValueError("AudioChannel.UNKNOWN is not allowed in per_channel_irs")
 
 
 class HighLowPassMode(StrEnum):
@@ -225,6 +246,8 @@ class HighLowPassFilter(DSPFilterBase):
     frequency: float = 80.0
     # Filter steepness in dB per octave
     slope: HighLowPassSlope = HighLowPassSlope.DB12
+    # Channel the filter applies to. On a 5.1 or 7.1 stream, ALL leaves the LFE alone.
+    channel: AudioChannel = AudioChannel.ALL
 
     def validate(self) -> None:
         """Validate the High/Low-pass filter."""
@@ -335,6 +358,42 @@ class CompressorFilter(DSPFilterBase):
             raise ValueError("Make-up gain must be in the range 0.0 to 36.0 dB")
 
 
+@dataclass
+class LoudnessFilter(DSPFilterBase):
+    """Model for loudness, which adds bass as the player's volume drops."""
+
+    type: Literal[DSPFilterType.LOUDNESS] = DSPFilterType.LOUDNESS
+    # Volume (1-100) at which loudness adds no bass, None until loudness is switched on and the
+    # server sets it from the player's volume
+    reference_volume: int | None = None
+
+    def validate(self) -> None:
+        """Validate the Loudness filter."""
+        if self.reference_volume is not None and not 1 <= self.reference_volume <= 100:
+            raise ValueError("Reference volume must be in the range 1 to 100")
+
+
+@dataclass
+class SpeakerDistanceFilter(DSPFilterBase):
+    """Model for the distance from the listener to each speaker."""
+
+    type: Literal[DSPFilterType.SPEAKER_DISTANCE] = DSPFilterType.SPEAKER_DISTANCE
+    # Distance from the listener to each speaker, in metres. The nearest speaker gets the
+    # largest delay and the farthest speaker gets none. A speaker without a distance is
+    # not delayed.
+    distances: dict[AudioChannel, float] = field(default_factory=dict)
+
+    def validate(self) -> None:
+        """Validate the Speaker Distance filter."""
+        if AudioChannel.ALL in self.distances:
+            raise ValueError("AudioChannel.ALL is not allowed in distances")
+        if AudioChannel.UNKNOWN in self.distances:
+            raise ValueError("AudioChannel.UNKNOWN is not allowed in distances")
+        for distance in self.distances.values():
+            if not 0.0 <= distance <= 50.0:
+                raise ValueError("Distance must be in the range 0.0 to 50.0 metres")
+
+
 # Type alias for all possible DSP filters
 DSPFilter = (
     ParametricEQFilter
@@ -348,6 +407,8 @@ DSPFilter = (
     | TransposeFilter
     | SafetyLimiterFilter
     | CompressorFilter
+    | LoudnessFilter
+    | SpeakerDistanceFilter
 )
 
 
@@ -355,13 +416,17 @@ DSPFilter = (
 class DSPConfig(DataClassDictMixin):
     """Model for a complete DSP configuration."""
 
-    # Enable/disable the complete DSP configuration, including input/output stages
+    # Enable/disable the complete DSP configuration
     enabled: bool = False
-    # List of DSP filters that are applied in order
+    # List of DSP filters that are applied in order, with at most one loudness filter and at
+    # most one speaker distance filter
     filters: list[DSPFilter] = field(default_factory=list)
-    # Input gain in dB, will be applied before any other DSP filters
+    # deprecated: replaced by a Gain filter at the start of the filters, no longer applied
+    # TODO: remove after the 2.13 release
     input_gain: float = 0.0
-    # Output gain in dB, will be applied after all other DSP filters
+    # deprecated: replaced by a Gain filter at the end of the filters, ahead of a last Safety
+    # Limiter, no longer applied
+    # TODO: remove after the 2.13 release
     output_gain: float = 0.0
     # ID of the selected preset; cleared when the user changes DSP settings manually.
     preset_id: str | None = None
@@ -374,6 +439,10 @@ class DSPConfig(DataClassDictMixin):
         # Validate output gain
         if not -60.0 <= self.output_gain <= 60.0:
             raise ValueError("Output gain must be in the range -60.0 to 60.0 dB")
+        if sum(isinstance(f, LoudnessFilter) for f in self.filters) > 1:
+            raise ValueError("Only one loudness filter is allowed")
+        if sum(isinstance(f, SpeakerDistanceFilter) for f in self.filters) > 1:
+            raise ValueError("Only one speaker distance filter is allowed")
         # Validate filters
         for f in self.filters:
             f.validate()

@@ -242,6 +242,20 @@ class ArtistEntityType(StrEnum):
         return cls.UNKNOWN
 
 
+class LyricsKind(StrEnum):
+    """Enum for the kind of a lyric track."""
+
+    MAIN = "main"
+    TRANSLATION = "translation"
+    PRONUNCIATION = "pronunciation"
+    UNKNOWN = "unknown"
+
+    @classmethod
+    def _missing_(cls, value: object) -> LyricsKind:  # noqa: ARG003
+        """Set default enum member if an unknown value is provided."""
+        return cls.UNKNOWN
+
+
 class ContentType(StrEnum):
     """Enum with audio content/container types supported by ffmpeg."""
 
@@ -647,11 +661,13 @@ class PlayerFeature(StrEnum):
 
     POWER = "power"
     VOLUME_SET = "volume_set"
+    VOLUME_STEP = "volume_step"
     VOLUME_MUTE = "volume_mute"
     PAUSE = "pause"
     SET_MEMBERS = "set_members"
     MULTI_DEVICE_DSP = "multi_device_dsp"
     SEEK = "seek"
+    ACCURATE_TIME = "accurate_time"
     NEXT_PREVIOUS = "next_previous"
     PLAY_ANNOUNCEMENT = "play_announcement"
     ENQUEUE = "enqueue"
@@ -719,10 +735,22 @@ class EventType(StrEnum):
     PLAYER_REMOVED = "player_removed"
     PLAYER_CONFIG_UPDATED = "player_config_updated"
     PLAYER_DSP_CONFIG_UPDATED = "player_dsp_config_updated"
+    # tells when the DSP config a user saved for a player is heard: object_id is the id of
+    # that player, data the seconds (float) from the event until the listener hears it
+    PLAYER_DSP_APPLIED = "player_dsp_applied"
     PLAYER_OPTIONS_UPDATED = "player_options_updated"
     PLAYER_SLEEP_TIMER_UPDATED = "player_sleep_timer_updated"
     DSP_PRESETS_UPDATED = "dsp_presets_updated"
     DSP_IRS_UPDATED = "dsp_irs_updated"
+    # object_id = room correction session id, data = the session
+    ROOM_CORRECTION_SESSION_UPDATED = "room_correction_session_updated"
+    # object_id = id of the player that owns the profiles, data = its room correction profiles
+    ROOM_CORRECTION_PROFILES_UPDATED = "room_correction_profiles_updated"
+    # object_id = id of the player that owns the profiles, data = its room correction setting
+    ROOM_CORRECTION_SETTING_UPDATED = "room_correction_setting_updated"
+    # object_id is not set, data = the stored microphone calibrations as
+    # room_correction/calibration/list returns them, newest first
+    ROOM_CORRECTION_CALIBRATIONS_UPDATED = "room_correction_calibrations_updated"
     QUEUE_ADDED = "queue_added"
     QUEUE_UPDATED = "queue_updated"
     QUEUE_ITEMS_UPDATED = "queue_items_updated"

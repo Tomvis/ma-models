@@ -1,6 +1,7 @@
 """Tests for config entry types, the storage-only setup_data field and dependency gating."""
 
 from collections.abc import Callable
+from enum import IntEnum, StrEnum
 from typing import Any, cast
 
 import pytest
@@ -9,12 +10,22 @@ from music_assistant_models.config_entries import (
     UI_ONLY,
     ConfigEntry,
     ConfigEntryTypeMap,
+    ConfigValueOption,
     ConfigValueType,
     PlayerConfig,
     ProviderConfig,
 )
 from music_assistant_models.enums import ConfigEntryType, ProviderType
 from music_assistant_models.errors import InvalidConfigValueError
+
+
+class _Size(StrEnum):
+    SMALL = "small"
+    LARGE = "large"
+
+
+class _Level(IntEnum):
+    LOW = 1
 
 
 def _provider_raw(**overrides: Any) -> dict[str, Any]:
@@ -494,3 +505,123 @@ def test_step_roundtrips() -> None:
 
     assert restored.step == 0.01
     assert ConfigEntry(key="other", type=ConfigEntryType.FLOAT).step is None
+
+
+def _volume_control_config(stored: str | None = None) -> PlayerConfig:
+    """Build a player config with a volume control entry that offers native and none."""
+    entry = ConfigEntry(
+        key="volume_control",
+        type=ConfigEntryType.STRING,
+        default_value="native",
+        options=[
+            ConfigValueOption("native"),
+            ConfigValueOption("dlna--1", disabled=True),
+            ConfigValueOption("none"),
+        ],
+    )
+    values = {"volume_control": stored} if stored is not None else {}
+    return cast("PlayerConfig", PlayerConfig.parse([entry], _player_raw(values=values)))
+
+
+def test_update_rejects_a_value_that_is_not_offered() -> None:
+    """Reject a new value that is no option of the entry, or only a disabled one."""
+    for value in ("dlna--2", "dlna--1"):
+        with pytest.raises(InvalidConfigValueError, match="is not a valid value"):
+            _volume_control_config().update({"volume_control": value})
+
+    conf = _volume_control_config()
+    assert conf.update({"volume_control": "none"}) == {"values/volume_control"}
+
+
+def test_update_keeps_accepting_a_stored_value_that_is_no_longer_offered() -> None:
+    """Keep a stored value whose option went away, and accept it submitted unchanged or reset."""
+    conf = _volume_control_config(stored="dlna--2")
+    assert conf.get_value("volume_control") == "dlna--2"
+
+    assert conf.update({"volume_control": "dlna--2"}) == set()
+    assert conf.update({"volume_control": None}) == {"values/volume_control"}
+
+
+def test_update_checks_every_item_of_a_multi_value_entry() -> None:
+    """Reject a list that holds one value the entry does not offer."""
+    entry = ConfigEntry(
+        key="sources",
+        type=ConfigEntryType.STRING,
+        multi_value=True,
+        default_value=[],
+        options=[ConfigValueOption("radio"), ConfigValueOption("tv")],
+    )
+    conf = PlayerConfig.parse([entry], _player_raw())
+
+    with pytest.raises(InvalidConfigValueError, match="is not a valid value"):
+        conf.update({"sources": ["radio", "vinyl"]})
+    assert conf.update({"sources": ["radio", "tv"]}) == {"values/sources"}
+
+
+def test_update_keeps_a_stored_item_of_a_multi_value_entry_that_is_no_longer_offered() -> None:
+    """Accept a new list that keeps a stored item whose option went away."""
+    entry = ConfigEntry(
+        key="sources",
+        type=ConfigEntryType.STRING,
+        multi_value=True,
+        default_value=[],
+        options=[ConfigValueOption("radio"), ConfigValueOption("tv")],
+    )
+    conf = PlayerConfig.parse([entry], _player_raw(values={"sources": ["vinyl"]}))
+
+    assert conf.update({"sources": ["vinyl", "radio"]}) == {"values/sources"}
+
+
+def test_update_accepts_any_value_for_an_entry_without_options() -> None:
+    """Leave an entry that offers no options free to hold any value."""
+    entry = ConfigEntry(key="name_suffix", type=ConfigEntryType.STRING, required=False)
+    conf = PlayerConfig.parse([entry], _player_raw())
+
+    assert conf.update({"name_suffix": "anything"}) == {"values/name_suffix"}
+
+
+def test_enum_config_values_serialize_as_their_value() -> None:
+    """Serialize an Enum member in any config value field as its plain value."""
+    entry = ConfigEntry(
+        key="size",
+        type=ConfigEntryType.STRING,
+        default_value=_Size.LARGE,
+        options=[ConfigValueOption(size) for size in _Size],
+        depends_on="level",
+        depends_on_value=_Level.LOW,
+        depends_on_value_not=_Size.SMALL,
+        value=_Size.SMALL,
+    )
+    serialized = entry.to_dict()
+
+    assert serialized["default_value"] == "large"
+    assert type(serialized["default_value"]) is str
+    assert [option["value"] for option in serialized["options"]] == ["small", "large"]
+    assert serialized["depends_on_value"] == 1
+    assert type(serialized["depends_on_value"]) is int
+    assert serialized["depends_on_value_not"] == "small"
+    assert serialized["value"] == "small"
+
+
+def test_enum_multi_value_default_serializes_as_plain_values() -> None:
+    """Serialize a list default that holds Enum members as a list of plain values."""
+    entry = ConfigEntry(
+        key="sizes",
+        type=ConfigEntryType.STRING,
+        multi_value=True,
+        default_value=[_Size.SMALL, "medium"],
+    )
+
+    default_value = entry.to_dict()["default_value"]
+    assert default_value == ["small", "medium"]
+    assert [type(item) for item in default_value] == [str, str]
+
+
+def test_parse_leaves_the_enum_default_of_the_given_entry_alone() -> None:
+    """Keep the Enum default of the entry that was passed in, and serialize the parsed config."""
+    entry = ConfigEntry(key="size", type=ConfigEntryType.STRING, default_value=_Size.LARGE)
+    conf = PlayerConfig.parse([entry], _player_raw())
+
+    assert entry.default_value is _Size.LARGE
+    assert conf.get_value("size") == "large"
+    assert conf.to_dict()["values"]["size"]["value"] == "large"

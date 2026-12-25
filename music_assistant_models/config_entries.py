@@ -10,11 +10,13 @@ from enum import Enum
 from typing import Any, Final, cast
 
 from mashumaro import DataClassDictMixin, field_options, pass_through
+from mashumaro.config import BaseConfig
 
 from .access import ProviderAccess as ProviderAccess  # noqa: PLC0414
 from .constants import SECURE_STRING_SUBSTITUTE
 from .enums import ConfigEntryType, PlayerType, ProviderStatus, ProviderType
 from .errors import InvalidConfigValueError
+from .queue_ids import client_queue_id
 from .translations import TranslatableText, resolve_translation, translations_active
 
 LOGGER = logging.getLogger(__name__)
@@ -48,6 +50,25 @@ _ConfigValueTypeMulti = (
     list[float] | list[int] | list[str] | list[bool]
 )
 ConfigValueType = _ConfigValueTypeSingle | _ConfigValueTypeMulti | None
+
+
+def _serialize_config_value(value: Any) -> ConfigValueType:
+    """Return a config value as plain data, with an Enum member (also in a list) as its value."""
+    if isinstance(value, Enum):
+        return cast("ConfigValueType", value.value)
+    if isinstance(value, list):
+        return [item.value if isinstance(item, Enum) else item for item in value]
+    return cast("ConfigValueType", value)
+
+
+class _ConfigValueSerializationConfig(BaseConfig):
+    """Serialization config for the models that hold a config value."""
+
+    # the serializer only lets the exact plain types of the union through, so an Enum member
+    # (such as a StrEnum default) is rejected without this strategy
+    serialization_strategy = {  # noqa: RUF012
+        ConfigValueType: {"serialize": _serialize_config_value},
+    }
 
 
 ConfigEntryTypeMap: dict[ConfigEntryType, type[ConfigValueType]] = {
@@ -106,6 +127,9 @@ class ConfigValueOption(DataClassDictMixin):
     translation_key: str | None = field(
         default=None, metadata=field_options(serialize="omit"), repr=False
     )
+
+    class Config(_ConfigValueSerializationConfig):
+        """Serialization config."""
 
 
 MULTI_VALUE_SPLITTER: Final[str] = "||"
@@ -230,6 +254,9 @@ class ConfigEntry(DataClassDictMixin):
     # value: the current value, set by the config manager/flow
     # (or in rare cases by the provider itself during action flows).
     value: ConfigValueType = None
+
+    class Config(_ConfigValueSerializationConfig):
+        """Serialization config."""
 
     def __post_init__(self) -> None:
         """Run some basic sanity checks after init."""
@@ -403,6 +430,24 @@ class ConfigEntry(DataClassDictMixin):
         self.value = value
         return self.value
 
+    def check_offered(self, value: ConfigValueType, current: ConfigValueType = None) -> None:
+        """
+        Raise when a value is not one of the selectable options of this entry.
+
+        Entries without options accept any value, and what the entry holds now stays valid
+        (also each item of a multi-value entry), even when it is no longer offered.
+
+        :param value: The parsed value.
+        :param current: The value the entry holds now.
+        """
+        if not self.options or value is None:
+            return
+        offered = [option.value for option in self.options if not option.disabled]
+        held = current if isinstance(current, list) else [current]
+        values = value if isinstance(value, list) else [value]
+        if any(item not in offered and item not in held for item in values):
+            raise self._invalid_value_error(f"{value} is not a valid value for {self.key}")
+
     def get_splitted_values(self) -> tuple[str, ...] | list[tuple[str, ...]]:
         """Return split values for SPLITTED_STRING type."""
         if self.type != ConfigEntryType.SPLITTED_STRING:
@@ -464,9 +509,10 @@ class ConfigActionResult(DataClassDictMixin):
     Outcome of a one-shot config action button press.
 
     Returned by ``handle_config_action`` to report what the action did: a message to show the
-    user and/or a url for the client to open once. It never carries config entries - an action
-    is a one-off side effect, so the config form it was pressed from is left as it is. Raise
-    from the handler instead to report that the action failed.
+    user, and/or a url or a path of the provider's own page for the client to open once. It
+    never carries config entries - an action is a one-off side effect, so the config form it was
+    pressed from is left as it is. Raise from the handler instead to report that the action
+    failed.
     """
 
     # message: human-readable outcome to show the user, and the English fallback whenever
@@ -476,6 +522,9 @@ class ConfigActionResult(DataClassDictMixin):
     # open_url: http(s) url the client opens once when it handles this result; a client ignores
     # any other scheme
     open_url: str | None = None
+    # open_page: relative path (query allowed) inside the page the answering provider declares in
+    # its manifest, which the client opens at that path
+    open_page: str | None = None
     # translation_key: optional bare slug to localize the message; __post_serialize__ derives the
     # config_actions.<slug> group and resolves it owner-first then common (mirrors ProviderError)
     translation_key: str | None = None
@@ -531,9 +580,6 @@ class Config(DataClassDictMixin):
         conf = cls.from_dict({**raw, "values": {}})
         owner = conf._translation_owner()  # noqa: SLF001 - own protected method on a same-class instance
         for entry in config_entries:
-            # unpack Enum value in default_value
-            if isinstance(entry.default_value, Enum):
-                entry.default_value = entry.default_value.value  # type: ignore[unreachable]
             # copy original entry to prevent mutation, and stamp the owner for string resolution
             copied = deepcopy(entry)
             copied.translation_owner = owner
@@ -604,6 +650,9 @@ class Config(DataClassDictMixin):
             # parse entry to do type validation
             parsed_val = self.values[key].parse_value(new_val)
             if cur_val != parsed_val:
+                if new_val is not None:
+                    # only a new choice must be one the entry offers; what is stored stays
+                    self.values[key].check_offered(parsed_val, cur_val)
                 changed_keys.add(f"values/{key}")
 
         return changed_keys
@@ -743,6 +792,12 @@ class PlayerQueueConfig(Config):
     """PlayerQueue Configuration."""
 
     queue_id: str
+
+    def __post_serialize__(self, d: dict[str, Any]) -> dict[str, Any]:
+        """Name the queue by the id API clients know it by; keep the base behavior."""
+        d = super().__post_serialize__(d)
+        d["queue_id"] = client_queue_id(d["queue_id"])
+        return d
 
     def _translation_owner(self) -> str | None:
         # queue config entries are owned by the player_queues core controller's strings
