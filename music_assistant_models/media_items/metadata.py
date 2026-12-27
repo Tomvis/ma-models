@@ -371,6 +371,8 @@ class MediaItemMetadata(DataClassDictMixin):
     performers: set[str] | None = None
     preview: str | None = None
     popularity: int | None = None
+    # star rating the source holds for the item, 0.5-5.0 in half-star steps
+    rating: float | None = None
     release_date: datetime | None = None
     languages: UniqueList[str] | None = None
     # chapters is a list of available chapters, sorted by position
@@ -437,6 +439,7 @@ class MediaItemMetadata(DataClassDictMixin):
                 setattr(self, fld.name, new_val)
             elif new_val and fld.name in (
                 "popularity",
+                "rating",
                 "last_refresh",
                 "last_musicbrainz_lookup",
             ):
